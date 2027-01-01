@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>顔追従フレーム テスト</title>
+  <title>全員ARパーツ追従テスト</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -43,21 +43,23 @@
     }
     #controls {
       display: flex;
+      flex-wrap: wrap;
       justify-content: center;
-      gap: 12px;
-      padding: 12px;
+      gap: 8px;
+      padding: 10px;
       background: #1a1a1a;
       z-index: 10;
     }
     button {
-      padding: 10px 18px;
+      padding: 9px 14px;
       border: none;
       border-radius: 8px;
       background: #333;
       color: #fff;
-      font-size: 14px;
+      font-size: 13px;
       font-weight: bold;
     }
+    button.active { background: #1976d2; }
     button:active { background: #555; }
     #startBtn { background: #e53935; }
   </style>
@@ -70,7 +72,11 @@
   </div>
   <div id="controls">
     <button id="startBtn">開始</button>
-    <button id="flipBtn">カメラ反転</button>
+    <button id="flipBtn">反転</button>
+    <button class="modeBtn active" data-mode="all">全部</button>
+    <button class="modeBtn" data-mode="ears">耳</button>
+    <button class="modeBtn" data-mode="hat">帽子</button>
+    <button class="modeBtn" data-mode="glasses">メガネ</button>
   </div>
 
   <script type="module">
@@ -85,16 +91,15 @@
     const statusEl = document.getElementById("status");
     const startBtn = document.getElementById("startBtn");
     const flipBtn = document.getElementById("flipBtn");
+    const modeBtns = document.querySelectorAll(".modeBtn");
 
     let faceDetector = null;
     let stream = null;
     let facingMode = "user";
     let lastVideoTime = -1;
+    let lastDetections = [];
     let running = false;
-
-    // 枠のブレを抑える平滑化用（前フレームの座標を保持）
-    let smooth = null;
-    const LERP = 0.25; // 小さいほど滑らか・大きいほど機敏
+    let mode = "all";
 
     async function initDetector() {
       statusEl.textContent = "モデル読み込み中...";
@@ -107,7 +112,8 @@
             "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
           delegate: "GPU"
         },
-        runningMode: "VIDEO"
+        runningMode: "VIDEO",
+        minDetectionConfidence: 0.4
       });
     }
 
@@ -123,68 +129,122 @@
       await video.play();
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
-      smooth = null;
+      lastDetections = [];
     }
-    function drawRoundRect(x, y, w, h, r) {
-      ctx.beginPath();
-      ctx.moveTo(x + r, y);
-      ctx.arcTo(x + w, y, x + w, y + h, r);
-      ctx.arcTo(x + w, y + h, x, y + h, r);
-      ctx.arcTo(x, y + h, x, y, r);
-      ctx.arcTo(x, y, x + w, y, r);
-      ctx.closePath();
-    }
+    function drawGlasses(eyeDist) {
+      const lensR = eyeDist * 0.34;
+      const half = eyeDist * 0.5;
+      const stroke = Math.max(3, eyeDist * 0.08);
 
-    function drawAutoFrame(box, isMirrored) {
-      const vw = canvas.width;
-      // 顔より少し大きめに余白を取る（ここを変えるとフィット感調整可）
-      const padX = box.width * 0.28;
-      const padTop = box.height * 0.45;
-      const padBottom = box.height * 0.30;
-
-      const rawX = isMirrored ? vw - box.originX - box.width : box.originX;
-      const target = {
-        x: rawX - padX,
-        y: box.originY - padTop,
-        w: box.width + padX * 2,
-        h: box.height + padTop + padBottom
-      };
-
-      // 平滑化（ジッター軽減）
-      if (!smooth) {
-        smooth = { ...target };
-      } else {
-        smooth.x += (target.x - smooth.x) * LERP;
-        smooth.y += (target.y - smooth.y) * LERP;
-        smooth.w += (target.w - smooth.w) * LERP;
-        smooth.h += (target.h - smooth.h) * LERP;
-      }
-
-      const { x, y, w, h } = smooth;
-      const lineW = Math.max(4, w * 0.035);
-
-      // テスト用フレーム枠
       ctx.save();
-      drawRoundRect(x, y, w, h, w * 0.12);
-      ctx.strokeStyle = "#ffcc00";
-      ctx.lineWidth = lineW;
+      ctx.strokeStyle = "#111";
+      ctx.fillStyle = "rgba(80, 180, 255, 0.35)";
+      ctx.lineWidth = stroke;
+
+      // 左右レンズ
+      ctx.beginPath();
+      ctx.arc(-half, 0, lensR, 0, Math.PI * 2);
+      ctx.fill();
       ctx.stroke();
 
-      // 顔サイズに連動するテキストバナー
-      const fontSize = Math.max(14, w * 0.11);
-      const bannerH = fontSize * 1.9;
-      const bannerY = y + h + lineW * 0.6;
-      const label = "2027 お正月";
+      ctx.beginPath();
+      ctx.arc(half, 0, lensR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-      drawRoundRect(x, bannerY, w, bannerH, bannerH * 0.35);
-      ctx.fillStyle = "rgba(229, 57, 53, 0.92)";
+      // ブリッジ
+      ctx.beginPath();
+      ctx.moveTo(-half + lensR, 0);
+      ctx.lineTo(half - lensR, 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawEars(eyeDist) {
+      // 羊風の丸みのある垂れ耳テスト
+      ctx.save();
+      ctx.translate(0, -eyeDist * 1.15);
+
+      [-1, 1].forEach((side) => {
+        ctx.save();
+        ctx.translate(side * eyeDist * 0.95, 0);
+        ctx.rotate(side * 0.55);
+
+        ctx.fillStyle = "#fff8e7";
+        ctx.strokeStyle = "#8d6e63";
+        ctx.lineWidth = Math.max(2, eyeDist * 0.05);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, eyeDist * 0.42, eyeDist * 0.24, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#f48fb1";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, eyeDist * 0.24, eyeDist * 0.12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+      ctx.restore();
+    }
+
+    function drawHat(eyeDist) {
+      // お祝い風の三角帽子テスト
+      const baseY = -eyeDist * 1.35;
+      const halfW = eyeDist * 0.85;
+      const topY = baseY - eyeDist * 1.45;
+
+      ctx.save();
+      ctx.fillStyle = "#e53935";
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = Math.max(2, eyeDist * 0.06);
+
+      ctx.beginPath();
+      ctx.moveTo(-halfW, baseY);
+      ctx.lineTo(halfW, baseY);
+      ctx.lineTo(0, topY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // つば＆てっぺんのポンポン
+      ctx.fillStyle = "#ffcc00";
+      ctx.beginPath();
+      ctx.roundRect(-halfW * 1.1, baseY - eyeDist * 0.16, halfW * 2.2, eyeDist * 0.32, eyeDist * 0.16);
       ctx.fill();
 
       ctx.fillStyle = "#fff";
-      ctx.font = `bold ${fontSize}px sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(label, x + w / 2, bannerY + bannerH / 2);
+      ctx.beginPath();
+      ctx.arc(0, topY, eyeDist * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawArParts(detection, isMirrored) {
+      const kps = detection.keypoints;
+      if (!kps || kps.length < 2) return;
+
+      const vw = canvas.width;
+      const vh = canvas.height;
+      const p0 = { x: (isMirrored ? 1 - kps[0].x : kps[0].x) * vw, y: kps[0].y * vh };
+      const p1 = { x: (isMirrored ? 1 - kps[1].x : kps[1].x) * vw, y: kps[1].y * vh };
+
+      // 反転時も角度が上下逆にならないよう左→右の順に整列
+      const [leftEye, rightEye] = p0.x <= p1.x ? [p0, p1] : [p1, p0];
+      const cx = (leftEye.x + rightEye.x) / 2;
+      const cy = (leftEye.y + rightEye.y) / 2;
+      const dx = rightEye.x - leftEye.x;
+      const dy = rightEye.y - leftEye.y;
+      const eyeDist = Math.hypot(dx, dy);
+      const angle = Math.atan2(dy, dx);
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(angle);
+
+      if (mode === "all" || mode === "ears") drawEars(eyeDist);
+      if (mode === "all" || mode === "hat") drawHat(eyeDist);
+      if (mode === "all" || mode === "glasses") drawGlasses(eyeDist);
+
       ctx.restore();
     }
 
@@ -204,34 +264,28 @@
         if (faceDetector && video.currentTime !== lastVideoTime) {
           lastVideoTime = video.currentTime;
           const result = faceDetector.detectForVideo(video, performance.now());
+          lastDetections = result.detections;
+          statusEl.textContent =
+            lastDetections.length > 0
+              ? `検出中 (${lastDetections.length}人)`
+              : "顔を映してください";
+        }
 
-          if (result.detections.length > 0) {
-            // 最も大きく映っている1つの顔を追従
-            const mainFace = result.detections.reduce((a, b) =>
-              a.boundingBox.width * a.boundingBox.height >=
-              b.boundingBox.width * b.boundingBox.height ? a : b
-            );
-            statusEl.textContent = `検出中 (${result.detections.length}人)`;
-            drawAutoFrame(mainFace.boundingBox, isMirrored);
-          } else {
-            statusEl.textContent = "顔を映してください";
-            smooth = null;
-          }
-        } else if (smooth) {
-          // 推論スキップ時も前フレームの枠を維持してチラつき防止
-          drawAutoFrame(
-            {
-              originX: isMirrored ? canvas.width - smooth.x - smooth.w : smooth.x,
-              originY: smooth.y,
-              width: smooth.w,
-              height: smooth.h
-            },
-            isMirrored
-          );
+        // 検出された全員の顔にパーツを描画
+        for (const det of lastDetections) {
+          drawArParts(det, isMirrored);
         }
       }
       requestAnimationFrame(loop);
     }
+
+    modeBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        modeBtns.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        mode = btn.dataset.mode;
+      });
+    });
 
     startBtn.addEventListener("click", async () => {
       try {
