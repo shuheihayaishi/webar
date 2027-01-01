@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>顔追従フレーム テスト</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #111;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      overflow: hidden;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+    #stage {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      overflow: hidden;
+      background: #000;
+    }
+    video { display: none; }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
+    }
+    #status {
+      position: absolute;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 0, 0.65);
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      white-space: nowrap;
+      z-index: 10;
+    }
+    #controls {
+      display: flex;
+      justify-content: center;
+      gap: 12px;
+      padding: 12px;
+      background: #1a1a1a;
+      z-index: 10;
+    }
+    button {
+      padding: 10px 18px;
+      border: none;
+      border-radius: 8px;
+      background: #333;
+      color: #fff;
+      font-size: 14px;
+      font-weight: bold;
+    }
+    button:active { background: #555; }
+    #startBtn { background: #e53935; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <div id="status">「開始」を押してください</div>
+    <video id="video" playsinline autoplay muted></video>
+    <canvas id="canvas"></canvas>
+  </div>
+  <div id="controls">
+    <button id="startBtn">開始</button>
+    <button id="flipBtn">カメラ反転</button>
+  </div>
+
+  <script type="module">
+    import {
+      FaceDetector,
+      FilesetResolver
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const statusEl = document.getElementById("status");
+    const startBtn = document.getElementById("startBtn");
+    const flipBtn = document.getElementById("flipBtn");
+
+    let faceDetector = null;
+    let stream = null;
+    let facingMode = "user";
+    let lastVideoTime = -1;
+    let running = false;
+
+    // 枠のブレを抑える平滑化用（前フレームの座標を保持）
+    let smooth = null;
+    const LERP = 0.25; // 小さいほど滑らか・大きいほど機敏
+
+    async function initDetector() {
+      statusEl.textContent = "モデル読み込み中...";
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm"
+      );
+      faceDetector = await FaceDetector.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath:
+            "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+          delegate: "GPU"
+        },
+        runningMode: "VIDEO"
+      });
+    }
+
+    async function startCamera() {
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      smooth = null;
+    }
+    function drawRoundRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    function drawAutoFrame(box, isMirrored) {
+      const vw = canvas.width;
+      // 顔より少し大きめに余白を取る（ここを変えるとフィット感調整可）
+      const padX = box.width * 0.28;
+      const padTop = box.height * 0.45;
+      const padBottom = box.height * 0.30;
+
+      const rawX = isMirrored ? vw - box.originX - box.width : box.originX;
+      const target = {
+        x: rawX - padX,
+        y: box.originY - padTop,
+        w: box.width + padX * 2,
+        h: box.height + padTop + padBottom
+      };
+
+      // 平滑化（ジッター軽減）
+      if (!smooth) {
+        smooth = { ...target };
+      } else {
+        smooth.x += (target.x - smooth.x) * LERP;
+        smooth.y += (target.y - smooth.y) * LERP;
+        smooth.w += (target.w - smooth.w) * LERP;
+        smooth.h += (target.h - smooth.h) * LERP;
+      }
+
+      const { x, y, w, h } = smooth;
+      const lineW = Math.max(4, w * 0.035);
+
+      // テスト用フレーム枠
+      ctx.save();
+      drawRoundRect(x, y, w, h, w * 0.12);
+      ctx.strokeStyle = "#ffcc00";
+      ctx.lineWidth = lineW;
+      ctx.stroke();
+
+      // 顔サイズに連動するテキストバナー
+      const fontSize = Math.max(14, w * 0.11);
+      const bannerH = fontSize * 1.9;
+      const bannerY = y + h + lineW * 0.6;
+      const label = "2027 お正月";
+
+      drawRoundRect(x, bannerY, w, bannerH, bannerH * 0.35);
+      ctx.fillStyle = "rgba(229, 57, 53, 0.92)";
+      ctx.fill();
+
+      ctx.fillStyle = "#fff";
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, x + w / 2, bannerY + bannerH / 2);
+      ctx.restore();
+    }
+
+    function loop() {
+      if (!running) return;
+      const isMirrored = facingMode === "user";
+
+      if (video.readyState >= 2) {
+        ctx.save();
+        if (isMirrored) {
+          ctx.translate(canvas.width, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        ctx.restore();
+
+        if (faceDetector && video.currentTime !== lastVideoTime) {
+          lastVideoTime = video.currentTime;
+          const result = faceDetector.detectForVideo(video, performance.now());
+
+          if (result.detections.length > 0) {
+            // 最も大きく映っている1つの顔を追従
+            const mainFace = result.detections.reduce((a, b) =>
+              a.boundingBox.width * a.boundingBox.height >=
+              b.boundingBox.width * b.boundingBox.height ? a : b
+            );
+            statusEl.textContent = `検出中 (${result.detections.length}人)`;
+            drawAutoFrame(mainFace.boundingBox, isMirrored);
+          } else {
+            statusEl.textContent = "顔を映してください";
+            smooth = null;
+          }
+        } else if (smooth) {
+          // 推論スキップ時も前フレームの枠を維持してチラつき防止
+          drawAutoFrame(
+            {
+              originX: isMirrored ? canvas.width - smooth.x - smooth.w : smooth.x,
+              originY: smooth.y,
+              width: smooth.w,
+              height: smooth.h
+            },
+            isMirrored
+          );
+        }
+      }
+      requestAnimationFrame(loop);
+    }
+
+    startBtn.addEventListener("click", async () => {
+      try {
+        startBtn.disabled = true;
+        if (!faceDetector) await initDetector();
+        await startCamera();
+        running = true;
+        loop();
+      } catch (e) {
+        statusEl.textContent = "エラー: " + e.message;
+        startBtn.disabled = false;
+      }
+    });
+
+    flipBtn.addEventListener("click", async () => {
+      facingMode = facingMode === "user" ? "environment" : "user";
+      if (running) await startCamera();
+    });
+  </script>
+</body>
+</html>
