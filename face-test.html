@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>全員ARパーツ追従テスト</title>
+  <title>全員ARパーツ追従テスト（ブレ止め版）</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -97,9 +97,18 @@
     let stream = null;
     let facingMode = "user";
     let lastVideoTime = -1;
-    let lastDetections = [];
     let running = false;
     let mode = "all";
+
+    // 複数人トラッキング＆ブレ止め設定
+    let trackedFaces = [];
+    const LERP_POS = 0.25;      // 位置の追従度（小さいほど滑らか）
+    const LERP_SIZE = 0.20;     // サイズの追従度
+    const LERP_ANGLE = 0.22;    // 傾きの追従度
+    const DEAD_POS = 2.5;       // 位置の不感帯（px以下は無視）
+    const DEAD_SIZE = 1.5;      // サイズの不感帯（px以下は無視）
+    const DEAD_ANGLE = 0.02;    // 傾きの不感帯（rad、約1.1度以下は無視）
+    const MAX_MISSED = 5;       // 一瞬見失っても保持するフレーム数
 
     async function initDetector() {
       statusEl.textContent = "モデル読み込み中...";
@@ -129,8 +138,95 @@
       await video.play();
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
-      lastDetections = [];
+      trackedFaces = [];
     }
+    function normalizeAngle(a) {
+      while (a > Math.PI) a -= Math.PI * 2;
+      while (a < -Math.PI) a += Math.PI * 2;
+      return a;
+    }
+
+    function extractMetrics(detection, isMirrored) {
+      const kps = detection.keypoints;
+      if (!kps || kps.length < 2) return null;
+
+      const vw = canvas.width;
+      const vh = canvas.height;
+      const p0 = { x: (isMirrored ? 1 - kps[0].x : kps[0].x) * vw, y: kps[0].y * vh };
+      const p1 = { x: (isMirrored ? 1 - kps[1].x : kps[1].x) * vw, y: kps[1].y * vh };
+
+      const [leftEye, rightEye] = p0.x <= p1.x ? [p0, p1] : [p1, p0];
+      const dx = rightEye.x - leftEye.x;
+      const dy = rightEye.y - leftEye.y;
+
+      return {
+        cx: (leftEye.x + rightEye.x) / 2,
+        cy: (leftEye.y + rightEye.y) / 2,
+        eyeDist: Math.hypot(dx, dy),
+        angle: Math.atan2(dy, dx)
+      };
+    }
+
+    function updateTrackedFaces(detections, isMirrored) {
+      const incoming = detections
+        .map((d) => extractMetrics(d, isMirrored))
+        .filter(Boolean);
+
+      const usedTracked = new Set();
+
+      for (const curr of incoming) {
+        let bestIdx = -1;
+        let bestDist = Infinity;
+
+        for (let i = 0; i < trackedFaces.length; i++) {
+          if (usedTracked.has(i)) continue;
+          const prev = trackedFaces[i];
+          const dist = Math.hypot(curr.cx - prev.cx, curr.cy - prev.cy);
+          const maxMatchDist = Math.max(120, prev.eyeDist * 1.8);
+          if (dist < maxMatchDist && dist < bestDist) {
+            bestDist = dist;
+            bestIdx = i;
+          }
+        }
+
+        if (bestIdx !== -1) {
+          usedTracked.add(bestIdx);
+          const t = trackedFaces[bestIdx];
+          t.missed = 0;
+
+          // デッドゾーン＋LERP（位置）
+          const moveDist = Math.hypot(curr.cx - t.cx, curr.cy - t.cy);
+          if (moveDist > DEAD_POS) {
+            t.cx += (curr.cx - t.cx) * LERP_POS;
+            t.cy += (curr.cy - t.cy) * LERP_POS;
+          }
+
+          // デッドゾーン＋LERP（サイズ）
+          const sizeDiff = curr.eyeDist - t.eyeDist;
+          if (Math.abs(sizeDiff) > DEAD_SIZE) {
+            t.eyeDist += sizeDiff * LERP_SIZE;
+          }
+
+          // デッドゾーン＋LERP（角度・折り返し補正あり）
+          const angleDiff = normalizeAngle(curr.angle - t.angle);
+          if (Math.abs(angleDiff) > DEAD_ANGLE) {
+            t.angle = normalizeAngle(t.angle + angleDiff * LERP_ANGLE);
+          }
+        } else {
+          // 新規に検出された顔
+          trackedFaces.push({ ...curr, missed: 0 });
+        }
+      }
+
+      // 紐づかなかった既存フレームをカウントアップして期限切れを除外
+      for (let i = 0; i < trackedFaces.length; i++) {
+        if (!usedTracked.has(i)) {
+          trackedFaces[i].missed++;
+        }
+      }
+      trackedFaces = trackedFaces.filter((t) => t.missed <= MAX_MISSED);
+    }
+
     function drawGlasses(eyeDist) {
       const lensR = eyeDist * 0.34;
       const half = eyeDist * 0.5;
@@ -141,7 +237,6 @@
       ctx.fillStyle = "rgba(80, 180, 255, 0.35)";
       ctx.lineWidth = stroke;
 
-      // 左右レンズ
       ctx.beginPath();
       ctx.arc(-half, 0, lensR, 0, Math.PI * 2);
       ctx.fill();
@@ -152,7 +247,6 @@
       ctx.fill();
       ctx.stroke();
 
-      // ブリッジ
       ctx.beginPath();
       ctx.moveTo(-half + lensR, 0);
       ctx.lineTo(half - lensR, 0);
@@ -161,7 +255,6 @@
     }
 
     function drawEars(eyeDist) {
-      // 羊風の丸みのある垂れ耳テスト
       ctx.save();
       ctx.translate(0, -eyeDist * 1.15);
 
@@ -188,7 +281,6 @@
     }
 
     function drawHat(eyeDist) {
-      // お祝い風の三角帽子テスト
       const baseY = -eyeDist * 1.35;
       const halfW = eyeDist * 0.85;
       const topY = baseY - eyeDist * 1.45;
@@ -206,7 +298,6 @@
       ctx.fill();
       ctx.stroke();
 
-      // つば＆てっぺんのポンポン
       ctx.fillStyle = "#ffcc00";
       ctx.beginPath();
       ctx.roundRect(-halfW * 1.1, baseY - eyeDist * 0.16, halfW * 2.2, eyeDist * 0.32, eyeDist * 0.16);
@@ -219,31 +310,14 @@
       ctx.restore();
     }
 
-    function drawArParts(detection, isMirrored) {
-      const kps = detection.keypoints;
-      if (!kps || kps.length < 2) return;
-
-      const vw = canvas.width;
-      const vh = canvas.height;
-      const p0 = { x: (isMirrored ? 1 - kps[0].x : kps[0].x) * vw, y: kps[0].y * vh };
-      const p1 = { x: (isMirrored ? 1 - kps[1].x : kps[1].x) * vw, y: kps[1].y * vh };
-
-      // 反転時も角度が上下逆にならないよう左→右の順に整列
-      const [leftEye, rightEye] = p0.x <= p1.x ? [p0, p1] : [p1, p0];
-      const cx = (leftEye.x + rightEye.x) / 2;
-      const cy = (leftEye.y + rightEye.y) / 2;
-      const dx = rightEye.x - leftEye.x;
-      const dy = rightEye.y - leftEye.y;
-      const eyeDist = Math.hypot(dx, dy);
-      const angle = Math.atan2(dy, dx);
-
+    function drawTrackedFace(face) {
       ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(angle);
+      ctx.translate(face.cx, face.cy);
+      ctx.rotate(face.angle);
 
-      if (mode === "all" || mode === "ears") drawEars(eyeDist);
-      if (mode === "all" || mode === "hat") drawHat(eyeDist);
-      if (mode === "all" || mode === "glasses") drawGlasses(eyeDist);
+      if (mode === "all" || mode === "ears") drawEars(face.eyeDist);
+      if (mode === "all" || mode === "hat") drawHat(face.eyeDist);
+      if (mode === "all" || mode === "glasses") drawGlasses(face.eyeDist);
 
       ctx.restore();
     }
@@ -264,16 +338,15 @@
         if (faceDetector && video.currentTime !== lastVideoTime) {
           lastVideoTime = video.currentTime;
           const result = faceDetector.detectForVideo(video, performance.now());
-          lastDetections = result.detections;
+          updateTrackedFaces(result.detections, isMirrored);
           statusEl.textContent =
-            lastDetections.length > 0
-              ? `検出中 (${lastDetections.length}人)`
+            trackedFaces.length > 0
+              ? `検出中 (${trackedFaces.length}人)`
               : "顔を映してください";
         }
 
-        // 検出された全員の顔にパーツを描画
-        for (const det of lastDetections) {
-          drawArParts(det, isMirrored);
+        for (const face of trackedFaces) {
+          drawTrackedFace(face);
         }
       }
       requestAnimationFrame(loop);
