@@ -184,6 +184,51 @@
       display: flex;
       gap: 12px;
     }
+    /* 撮影後にそっと表示するアンケート誘導チップ */
+    .survey-chip {
+      position: fixed;
+      top: 48px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px 7px 14px;
+      border-radius: 999px;
+      background: rgba(20, 20, 20, 0.8);
+      border: 1px solid rgba(255, 213, 79, 0.78);
+      color: #fff;
+      font-size: 12px;
+      white-space: nowrap;
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      z-index: 20;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.35s ease, transform 0.35s ease;
+    }
+    .survey-chip.show {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(-50%) translateY(0);
+    }
+    .survey-chip a {
+      color: #ffd54f;
+      font-weight: bold;
+      text-decoration: none;
+    }
+    .survey-close {
+      border: none;
+      background: rgba(255, 255, 255, 0.2);
+      color: #fff;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -214,6 +259,17 @@
     </div>
   </div>
 
+  <!-- 撮影後にそっと表示するアンケート誘導チップ -->
+  <div id="survey-chip" class="survey-chip" aria-live="polite">
+    <a id="survey-link"
+       href="https://docs.google.com/forms/d/e/1FAIpQLScYl-ZcUDyaMG9fC8WKUGNTU-eXQQQZ1lQ7lI8joQNhs47Eug/viewform"
+       target="_blank"
+       rel="noopener noreferrer">
+      よければアンケートに答える
+    </a>
+    <button type="button" id="survey-close" class="survey-close" aria-label="閉じる">×</button>
+  </div>
+
   <canvas id="canvas" style="display:none;"></canvas>
 
   <script>
@@ -228,6 +284,10 @@
       { key: 'story', label: '通常サイズ' },
       { key: 'feed',  label: 'インスタ用' }
     ];
+
+    // ★Googleフォーム設定
+    const FORM_BASE_URL = 'https://docs.google.com/forms/d/e/1FAIpQLScYl-ZcUDyaMG9fC8WKUGNTU-eXQQQZ1lQ7lI8joQNhs47Eug/viewform';
+    const ENV_ENTRY_KEY = 'entry.411312591';
 
     const MIN_ZOOM = 1;
     const MAX_ZOOM = 4;
@@ -249,6 +309,9 @@
     const resultImg = document.getElementById('result-img');
     const closeBtn = document.getElementById('close-btn');
     const downloadBtn = document.getElementById('download-btn');
+    const surveyChip = document.getElementById('survey-chip');
+    const surveyLink = document.getElementById('survey-link');
+    const surveyClose = document.getElementById('survey-close');
 
     let currentFacing = 'environment';
     let currentFrame = 0;
@@ -266,6 +329,50 @@
     let pendingHwZoom = null;
     let hwFocusSupported = false;
     let focusTimer = null;
+
+    // アンケート誘導の状態
+    let shotCount = 0;
+    let surveyDismissed = false;
+
+    async function buildSurveyUrl(count) {
+      const ua = navigator.userAgent;
+      const os = /iPhone|iPad|iPod/.test(ua) ? 'iOS'
+               : /Android/.test(ua) ? 'Android' : 'Other';
+      const browser = /Line\//i.test(ua) ? 'LINE内蔵'
+                    : /Edg/.test(ua) ? 'Edge'
+                    : /CriOS|Chrome/.test(ua) ? 'Chrome'
+                    : /Safari/.test(ua) ? 'Safari' : 'Other';
+
+      let model = '';
+      if (navigator.userAgentData?.getHighEntropyValues) {
+        try {
+          const data = await navigator.userAgentData.getHighEntropyValues(['model']);
+          if (data.model) model = ` / model:${data.model}`;
+        } catch (_) {}
+      }
+
+      const size = `${window.innerWidth}x${window.innerHeight}(dpr:${window.devicePixelRatio || 1})`;
+      const envText = `${os} / ${browser}${model} / ${size} / 撮影:${count}枚 / hwZoom:${hwZoomSupported} / hwFocus:${hwFocusSupported}`;
+
+      const params = new URLSearchParams({
+        usp: 'pp_url',
+        [ENV_ENTRY_KEY]: envText
+      });
+      return `${FORM_BASE_URL}?${params.toString()}`;
+    }
+
+    async function onPhotoCaptured() {
+      shotCount += 1;
+      surveyLink.href = await buildSurveyUrl(shotCount);
+      if (shotCount >= 1 && !surveyDismissed) {
+        surveyChip.classList.add('show');
+      }
+    }
+
+    surveyClose.addEventListener('click', () => {
+      surveyDismissed = true;
+      surveyChip.classList.remove('show');
+    });
 
     FRAMES.forEach((_, idx) => {
       const dot = document.createElement('div');
@@ -552,6 +659,7 @@
         if (resultImg.src) URL.revokeObjectURL(resultImg.src);
         resultImg.src = URL.createObjectURL(blob);
         modal.classList.add('show');
+        onPhotoCaptured();
       }, 'image/png');
     });
 
