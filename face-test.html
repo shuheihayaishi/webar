@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>全員ARパーツ追従テスト（ブレ止め版）</title>
+  <title>全員ARパーツ追従（透過PNG＆撮影版）</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -61,7 +61,48 @@
     }
     button.active { background: #1976d2; }
     button:active { background: #555; }
+    button:disabled { opacity: 0.45; }
     #startBtn { background: #e53935; }
+    #snapBtn { background: #2e7d32; }
+
+    /* 撮影結果モーダル */
+    #modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.88);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 20px;
+      z-index: 50;
+    }
+    #modal.show { display: flex; }
+    #previewImg {
+      max-width: 100%;
+      max-height: 70dvh;
+      border-radius: 10px;
+      border: 2px solid #fff;
+    }
+    #modalBtns {
+      display: flex;
+      gap: 12px;
+    }
+    #saveLink {
+      display: inline-block;
+      padding: 10px 20px;
+      background: #1976d2;
+      color: #fff;
+      text-decoration: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: bold;
+    }
+    #modalHint {
+      font-size: 12px;
+      color: #ccc;
+    }
   </style>
 </head>
 <body>
@@ -72,11 +113,21 @@
   </div>
   <div id="controls">
     <button id="startBtn">開始</button>
+    <button id="snapBtn" disabled>撮影</button>
     <button id="flipBtn">反転</button>
     <button class="modeBtn active" data-mode="all">全部</button>
     <button class="modeBtn" data-mode="ears">耳</button>
     <button class="modeBtn" data-mode="hat">帽子</button>
     <button class="modeBtn" data-mode="glasses">メガネ</button>
+  </div>
+
+  <div id="modal">
+    <img id="previewImg" alt="撮影プレビュー" />
+    <div id="modalHint">保存ボタンが効かない場合は画像を長押しして保存</div>
+    <div id="modalBtns">
+      <a id="saveLink" download="ar-photo.png">画像を保存</a>
+      <button id="closeModalBtn">閉じる</button>
+    </div>
   </div>
 
   <script type="module">
@@ -90,8 +141,30 @@
     const ctx = canvas.getContext("2d");
     const statusEl = document.getElementById("status");
     const startBtn = document.getElementById("startBtn");
+    const snapBtn = document.getElementById("snapBtn");
     const flipBtn = document.getElementById("flipBtn");
     const modeBtns = document.querySelectorAll(".modeBtn");
+    const modal = document.getElementById("modal");
+    const previewImg = document.getElementById("previewImg");
+    const saveLink = document.getElementById("saveLink");
+    const closeModalBtn = document.getElementById("closeModalBtn");
+
+    // 透過PNGパーツ設定（同フォルダに配置）
+    // widthMul: 両目の距離に対する横幅倍率 / offsetYMul: 上下位置倍率（マイナスが上）
+    const PARTS_CONFIG = {
+      ears:    { src: "./ears.png",    widthMul: 2.9, offsetYMul: -1.15 },
+      hat:     { src: "./hat.png",     widthMul: 2.3, offsetYMul: -1.95 },
+      glasses: { src: "./glasses.png", widthMul: 2.0, offsetYMul:  0.00 }
+    };
+
+    const partImages = {};
+    for (const [key, cfg] of Object.entries(PARTS_CONFIG)) {
+      const img = new Image();
+      img.src = cfg.src;
+      partImages[key] = { img, loaded: false, failed: false };
+      img.onload = () => { partImages[key].loaded = true; };
+      img.onerror = () => { partImages[key].failed = true; };
+    }
 
     let faceDetector = null;
     let stream = null;
@@ -102,13 +175,13 @@
 
     // 複数人トラッキング＆ブレ止め設定
     let trackedFaces = [];
-    const LERP_POS = 0.25;      // 位置の追従度（小さいほど滑らか）
-    const LERP_SIZE = 0.20;     // サイズの追従度
-    const LERP_ANGLE = 0.22;    // 傾きの追従度
-    const DEAD_POS = 2.5;       // 位置の不感帯（px以下は無視）
-    const DEAD_SIZE = 1.5;      // サイズの不感帯（px以下は無視）
-    const DEAD_ANGLE = 0.02;    // 傾きの不感帯（rad、約1.1度以下は無視）
-    const MAX_MISSED = 5;       // 一瞬見失っても保持するフレーム数
+    const LERP_POS = 0.25;
+    const LERP_SIZE = 0.20;
+    const LERP_ANGLE = 0.22;
+    const DEAD_POS = 2.5;
+    const DEAD_SIZE = 1.5;
+    const DEAD_ANGLE = 0.02;
+    const MAX_MISSED = 5;
 
     async function initDetector() {
       statusEl.textContent = "モデル読み込み中...";
@@ -194,120 +267,58 @@
           const t = trackedFaces[bestIdx];
           t.missed = 0;
 
-          // デッドゾーン＋LERP（位置）
           const moveDist = Math.hypot(curr.cx - t.cx, curr.cy - t.cy);
           if (moveDist > DEAD_POS) {
             t.cx += (curr.cx - t.cx) * LERP_POS;
             t.cy += (curr.cy - t.cy) * LERP_POS;
           }
 
-          // デッドゾーン＋LERP（サイズ）
           const sizeDiff = curr.eyeDist - t.eyeDist;
           if (Math.abs(sizeDiff) > DEAD_SIZE) {
             t.eyeDist += sizeDiff * LERP_SIZE;
           }
 
-          // デッドゾーン＋LERP（角度・折り返し補正あり）
           const angleDiff = normalizeAngle(curr.angle - t.angle);
           if (Math.abs(angleDiff) > DEAD_ANGLE) {
             t.angle = normalizeAngle(t.angle + angleDiff * LERP_ANGLE);
           }
         } else {
-          // 新規に検出された顔
           trackedFaces.push({ ...curr, missed: 0 });
         }
       }
 
-      // 紐づかなかった既存フレームをカウントアップして期限切れを除外
       for (let i = 0; i < trackedFaces.length; i++) {
-        if (!usedTracked.has(i)) {
-          trackedFaces[i].missed++;
-        }
+        if (!usedTracked.has(i)) trackedFaces[i].missed++;
       }
       trackedFaces = trackedFaces.filter((t) => t.missed <= MAX_MISSED);
     }
 
-    function drawGlasses(eyeDist) {
-      const lensR = eyeDist * 0.34;
-      const half = eyeDist * 0.5;
-      const stroke = Math.max(3, eyeDist * 0.08);
+    // 透過PNGを描画（画像未配置時だけ仮ラベル枠を表示）
+    function drawPartImage(key, eyeDist) {
+      const cfg = PARTS_CONFIG[key];
+      const entry = partImages[key];
+      const drawW = eyeDist * cfg.widthMul;
+      const centerY = eyeDist * cfg.offsetYMul;
 
-      ctx.save();
-      ctx.strokeStyle = "#111";
-      ctx.fillStyle = "rgba(80, 180, 255, 0.35)";
-      ctx.lineWidth = stroke;
-
-      ctx.beginPath();
-      ctx.arc(-half, 0, lensR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(half, 0, lensR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(-half + lensR, 0);
-      ctx.lineTo(half - lensR, 0);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    function drawEars(eyeDist) {
-      ctx.save();
-      ctx.translate(0, -eyeDist * 1.15);
-
-      [-1, 1].forEach((side) => {
+      if (entry.loaded) {
+        const aspect = entry.img.naturalHeight / entry.img.naturalWidth;
+        const drawH = drawW * aspect;
+        ctx.drawImage(entry.img, -drawW / 2, centerY - drawH / 2, drawW, drawH);
+      } else if (entry.failed) {
+        const drawH = drawW * 0.45;
         ctx.save();
-        ctx.translate(side * eyeDist * 0.95, 0);
-        ctx.rotate(side * 0.55);
-
-        ctx.fillStyle = "#fff8e7";
-        ctx.strokeStyle = "#8d6e63";
-        ctx.lineWidth = Math.max(2, eyeDist * 0.05);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, eyeDist * 0.42, eyeDist * 0.24, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = "#f48fb1";
-        ctx.beginPath();
-        ctx.ellipse(0, 0, eyeDist * 0.24, eyeDist * 0.12, 0, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 204, 0, 0.9)";
+        ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+        ctx.lineWidth = Math.max(2, eyeDist * 0.04);
+        ctx.fillRect(-drawW / 2, centerY - drawH / 2, drawW, drawH);
+        ctx.strokeRect(-drawW / 2, centerY - drawH / 2, drawW, drawH);
+        ctx.fillStyle = "#fff";
+        ctx.font = `bold ${Math.max(12, eyeDist * 0.22)}px sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(cfg.src, 0, centerY);
         ctx.restore();
-      });
-      ctx.restore();
-    }
-
-    function drawHat(eyeDist) {
-      const baseY = -eyeDist * 1.35;
-      const halfW = eyeDist * 0.85;
-      const topY = baseY - eyeDist * 1.45;
-
-      ctx.save();
-      ctx.fillStyle = "#e53935";
-      ctx.strokeStyle = "#fff";
-      ctx.lineWidth = Math.max(2, eyeDist * 0.06);
-
-      ctx.beginPath();
-      ctx.moveTo(-halfW, baseY);
-      ctx.lineTo(halfW, baseY);
-      ctx.lineTo(0, topY);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = "#ffcc00";
-      ctx.beginPath();
-      ctx.roundRect(-halfW * 1.1, baseY - eyeDist * 0.16, halfW * 2.2, eyeDist * 0.32, eyeDist * 0.16);
-      ctx.fill();
-
-      ctx.fillStyle = "#fff";
-      ctx.beginPath();
-      ctx.arc(0, topY, eyeDist * 0.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      }
     }
 
     function drawTrackedFace(face) {
@@ -315,9 +326,9 @@
       ctx.translate(face.cx, face.cy);
       ctx.rotate(face.angle);
 
-      if (mode === "all" || mode === "ears") drawEars(face.eyeDist);
-      if (mode === "all" || mode === "hat") drawHat(face.eyeDist);
-      if (mode === "all" || mode === "glasses") drawGlasses(face.eyeDist);
+      if (mode === "all" || mode === "ears") drawPartImage("ears", face.eyeDist);
+      if (mode === "all" || mode === "hat") drawPartImage("hat", face.eyeDist);
+      if (mode === "all" || mode === "glasses") drawPartImage("glasses", face.eyeDist);
 
       ctx.restore();
     }
@@ -352,6 +363,20 @@
       requestAnimationFrame(loop);
     }
 
+    // 撮影・保存モーダル
+    snapBtn.addEventListener("click", () => {
+      if (!running) return;
+      const dataUrl = canvas.toDataURL("image/png");
+      previewImg.src = dataUrl;
+      saveLink.href = dataUrl;
+      saveLink.download = `ar-photo-${Date.now()}.png`;
+      modal.classList.add("show");
+    });
+
+    closeModalBtn.addEventListener("click", () => {
+      modal.classList.remove("show");
+    });
+
     modeBtns.forEach((btn) => {
       btn.addEventListener("click", () => {
         modeBtns.forEach((b) => b.classList.remove("active"));
@@ -366,6 +391,7 @@
         if (!faceDetector) await initDetector();
         await startCamera();
         running = true;
+        snapBtn.disabled = false;
         loop();
       } catch (e) {
         statusEl.textContent = "エラー: " + e.message;
