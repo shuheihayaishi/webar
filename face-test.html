@@ -117,7 +117,7 @@
     <button id="flipBtn">反転</button>
     <button class="modeBtn active" data-mode="all">全部</button>
     <button class="modeBtn" data-mode="ears">耳</button>
-    <button class="modeBtn" data-mode="hat">帽子</button>
+    <button class="modeBtn" data-mode="horn">角</button>
     <button class="modeBtn" data-mode="glasses">メガネ</button>
   </div>
 
@@ -152,9 +152,9 @@
     // 透過PNGパーツ設定（同フォルダに配置）
     // widthMul: 両目の距離に対する横幅倍率 / offsetYMul: 上下位置倍率（マイナスが上）
     const PARTS_CONFIG = {
-      ears:    { src: "./ears.png",    widthMul: 2.9, offsetYMul: -1.15 },
-      hat:     { src: "./hat.png",     widthMul: 2.3, offsetYMul: -1.95 },
-      glasses: { src: "./glasses.png", widthMul: 2.0, offsetYMul:  0.00 }
+      ears:    { src: "./ears.png",    widthMul: 2.8, offsetYMul: -0.65 }, // 耳（両サイド）
+      horn:    { src: "./horn.png",    widthMul: 2.5, offsetYMul: -1.45 }, // 角（頭の上）
+      glasses: { src: "./glasses.png", widthMul: 2.3, offsetYMul: -0.35 }  // 2027メガネ（120%拡大＋上へシフト）
     };
 
     const partImages = {};
@@ -327,7 +327,7 @@
       ctx.rotate(face.angle);
 
       if (mode === "all" || mode === "ears") drawPartImage("ears", face.eyeDist);
-      if (mode === "all" || mode === "hat") drawPartImage("hat", face.eyeDist);
+      if (mode === "all" || mode === "horn") drawPartImage("horn", face.eyeDist);
       if (mode === "all" || mode === "glasses") drawPartImage("glasses", face.eyeDist);
 
       ctx.restore();
